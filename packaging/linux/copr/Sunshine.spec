@@ -4792,9 +4792,10 @@ for vibepollo_executable in \
   fi
 done
 
-# Load uhid (DS5 emulation)
-echo "Loading uhid kernel module for DS5 emulation."
-modprobe uhid
+# Load uhid (DS5 emulation) and uinput (virtual keyboard/mouse)
+echo "Loading uhid and uinput kernel modules."
+modprobe uhid || true
+modprobe uinput || true
 
 # Check if we're in an rpm-ostree environment
 if [ ! -x "$(command -v rpm-ostree)" ]; then
@@ -4866,9 +4867,18 @@ if [ ! -x "$(command -v rpm-ostree)" ]; then
     $path_to_udevadm control --reload-rules
     $path_to_udevadm trigger --property-match=DEVNAME=/dev/uinput
     $path_to_udevadm trigger --property-match=DEVNAME=/dev/uhid
+    $path_to_udevadm settle 2>/dev/null || true
     echo "Udev rules reloaded successfully."
   else
     echo "error: udevadm not found or not executable."
+  fi
+
+  # If uaccess already attached a POSIX ACL to a static boot node (group::---),
+  # udev MODE="0660" only updates the ACL mask; ensure group rw explicitly.
+  if command -v setfacl >/dev/null 2>&1; then
+    for vibepollo_input_dev in /dev/uinput /dev/uhid; do
+      [ -c "$vibepollo_input_dev" ] && setfacl -m g::rw "$vibepollo_input_dev" 2>/dev/null || true
+    done
   fi
 
   if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
