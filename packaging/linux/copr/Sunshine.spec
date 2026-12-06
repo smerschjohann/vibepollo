@@ -473,8 +473,10 @@ vibepollo_unit_is_masked() {
 vibepollo_restore_template_is_masked() {
   vibepollo_restore_mask=$(timeout --signal=KILL 5 systemctl is-enabled \
     'vibepollo-session-restore@.service' 2>/dev/null || true)
+  # systemd 261+ rejects a bare template name in `systemctl show` ("neither a
+  # valid invocation ID nor unit name"), so probe an instance of the template.
   vibepollo_restore_load=$(timeout --signal=KILL 5 systemctl show \
-    'vibepollo-session-restore@.service' --property=LoadState 2>/dev/null) || return 1
+    'vibepollo-session-restore@mask-probe.service' --property=LoadState 2>/dev/null) || return 1
   case "$vibepollo_restore_mask" in
     masked | masked-runtime) [ "$vibepollo_restore_load" = 'LoadState=masked' ] ;;
     *) return 1 ;;
@@ -3303,8 +3305,10 @@ vibepollo_package_open_owned_host_for_stop() {
 vibepollo_restore_template_is_masked() {
   vibepollo_restore_mask=$(timeout --signal=KILL 5 systemctl is-enabled \
     'vibepollo-session-restore@.service' 2>/dev/null || true)
+  # systemd 261+ rejects a bare template name in `systemctl show` ("neither a
+  # valid invocation ID nor unit name"), so probe an instance of the template.
   vibepollo_restore_load=$(timeout --signal=KILL 5 systemctl show \
-    'vibepollo-session-restore@.service' --property=LoadState 2>/dev/null) || return 1
+    'vibepollo-session-restore@mask-probe.service' --property=LoadState 2>/dev/null) || return 1
   case "$vibepollo_restore_mask" in
     masked | masked-runtime) [ "$vibepollo_restore_load" = 'LoadState=masked' ] ;;
     *) return 1 ;;
@@ -5977,7 +5981,16 @@ $vibepollo_unit
   done <"$vibepollo_broker_list"
 )
 
-vibepollo_restore_template_is_masked() { vibepollo_preun_unit_is_masked 'vibepollo-session-restore@.service'; }
+vibepollo_restore_template_is_masked() {
+  vibepollo_enabled=$(timeout --signal=KILL 5 systemctl is-enabled \
+    'vibepollo-session-restore@.service' 2>/dev/null || true)
+  vibepollo_load=$(timeout --signal=KILL 5 systemctl show \
+    'vibepollo-session-restore@mask-probe.service' --property=LoadState 2>/dev/null) || return 1
+  case "$vibepollo_enabled" in
+    masked | masked-runtime) [ "$vibepollo_load" = 'LoadState=masked' ] ;;
+    *) return 1 ;;
+  esac
+}
 vibepollo_control_socket_is_masked() { vibepollo_preun_unit_is_masked vibeshine-vkms-control.socket; }
 vibepollo_broker_socket_is_masked() { vibepollo_preun_unit_is_masked vibepollo-session-exec.socket; }
 vibepollo_host_unit_is_masked() { vibepollo_preun_unit_is_masked vibepollo.service; }
@@ -7484,7 +7497,16 @@ vibepollo_unit_is_masked() {
   esac
 }
 
-vibepollo_restore_template_is_masked() { vibepollo_unit_is_masked 'vibepollo-session-restore@.service'; }
+vibepollo_restore_template_is_masked() {
+  vibepollo_enabled=$(timeout --signal=KILL 5 systemctl is-enabled \
+    'vibepollo-session-restore@.service' 2>/dev/null || true)
+  vibepollo_load=$(timeout --signal=KILL 5 systemctl show \
+    'vibepollo-session-restore@mask-probe.service' --property=LoadState 2>/dev/null) || return 1
+  case "$vibepollo_enabled" in
+    masked | masked-runtime) [ "$vibepollo_load" = 'LoadState=masked' ] ;;
+    *) return 1 ;;
+  esac
+}
 vibepollo_control_socket_is_masked() { vibepollo_unit_is_masked vibeshine-vkms-control.socket; }
 vibepollo_broker_socket_is_masked() { vibepollo_unit_is_masked vibepollo-session-exec.socket; }
 vibepollo_host_unit_is_masked() { vibepollo_unit_is_masked vibepollo.service; }
