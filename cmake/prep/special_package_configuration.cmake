@@ -79,7 +79,19 @@ elseif(UNIX)
         configure_file("${LIBVIRTUALDISPLAY_LINUX_ROOT}/packaging/vibeshine-vkms-control.socket.in" vibeshine-vkms-control.socket @ONLY)
         configure_file("${LIBVIRTUALDISPLAY_LINUX_ROOT}/packaging/vibeshine-vkms-control@.service.in" vibeshine-vkms-control@.service @ONLY)
         configure_file("${LIBVIRTUALDISPLAY_LINUX_ROOT}/packaging/vibeshine-drm-setup.service.in" vibeshine-drm-setup.service @ONLY)
-        configure_file("${LIBVIRTUALDISPLAY_LINUX_ROOT}/packaging/vibeshine-drm-install.in" vibeshine-drm-install @ONLY)
+        file(COPY_FILE
+                "${LIBVIRTUALDISPLAY_LINUX_ROOT}/packaging/vibeshine-drm-install.in"
+                "${CMAKE_CURRENT_BINARY_DIR}/vibeshine-drm-install.in")
+        execute_process(
+                COMMAND patch -s -N -p1
+                        -i "${CMAKE_SOURCE_DIR}/packaging/linux/patches/vibeshine-drm-install-akmods.patch"
+                        "${CMAKE_CURRENT_BINARY_DIR}/vibeshine-drm-install.in"
+                RESULT_VARIABLE _vibeshine_drm_install_patch_result
+        )
+        if(NOT _vibeshine_drm_install_patch_result EQUAL 0)
+            message(FATAL_ERROR "Failed to apply vibeshine-drm-install-akmods.patch")
+        endif()
+        configure_file("${CMAKE_CURRENT_BINARY_DIR}/vibeshine-drm-install.in" vibeshine-drm-install @ONLY)
         configure_file("${LIBVIRTUALDISPLAY_LINUX_ROOT}/vibeshine-drm/dkms.conf.in" vibeshine-drm-dkms.conf @ONLY)
         file(READ "${CMAKE_SOURCE_DIR}/src_assets/linux/misc/postinst" VIBESHINE_BASE_POSTINST)
         configure_file(packaging/linux/vibeshine-preinst.in preinst @ONLY)
