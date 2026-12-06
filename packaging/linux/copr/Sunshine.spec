@@ -13,6 +13,14 @@
 
 %undefine _hardened_build
 
+# Prebuilt NVIDIA TrueHDR runtime wheels ship an upstream CUDA rpath with a
+# trailing empty entry that triggers Fedora's check-rpaths brp check, and
+# internal SONAME/filename mismatches (e.g. libcudart-256e6409.so.12.9.79)
+# plus optional libcuda.so.1 linkage that is dlopen'd only on NVIDIA hosts.
+%global __brp_check_rpaths %{nil}
+%global __provides_exclude_from ^%{_libdir}/vibeshine/truehdr/.*$
+%global __requires_exclude_from ^%{_libdir}/vibeshine/truehdr/.*$
+
 # Define _metainfodir for OpenSUSE if not already defined
 %if 0%{?suse_version}
 %if !0%{?_metainfodir:1}
@@ -55,13 +63,19 @@ BuildRequires: which
 
 %if 0%{?fedora}
 # Fedora-specific BuildRequires
+BuildRequires: /usr/bin/npm
 BuildRequires: appstream
 # BuildRequires: boost-devel >= 1.86.0
+BuildRequires: glib2-devel
 BuildRequires: glslc
+BuildRequires: kwin-devel
 BuildRequires: libappstream-glib
 BuildRequires: vulkan-loader-devel
 BuildRequires: libayatana-appindicator3-devel
 BuildRequires: libgudev
+BuildRequires: libjpeg-turbo-devel
+BuildRequires: libpng-devel
+BuildRequires: libwebp-devel
 BuildRequires: mesa-libGL-devel
 BuildRequires: mesa-libgbm-devel
 BuildRequires: miniupnpc-devel
@@ -70,7 +84,11 @@ BuildRequires: opus-devel
 BuildRequires: pulseaudio-libs-devel
 BuildRequires: python3-jinja2
 BuildRequires: python3-setuptools
+BuildRequires: qt6-qtbase-devel
+BuildRequires: sqlite-devel
 BuildRequires: systemd-udev
+BuildRequires: wayland-devel
+BuildRequires: wayland-protocols-devel
 %{?sysusers_requires_compat}
 %endif
 
@@ -106,18 +124,21 @@ BuildRequires: gcc13-c++
 %global gcc_version 13
 %global cuda_version 12.9.1
 %global cuda_build 575.57.08
-%elif 0%{?fedora} >= 42 && 0%{?fedora} <= 43
+%global cuda_pascal 1
+%elif 0%{?fedora} >= 42 && 0%{?fedora} <= 44
 BuildRequires: gcc14
 BuildRequires: gcc14-c++
 %global gcc_version 14
 %global cuda_version 12.9.1
 %global cuda_build 575.57.08
-%elif 0%{?fedora} >= 44
-BuildRequires: gcc14
-BuildRequires: gcc14-c++
-%global gcc_version 14
-%global cuda_version 12.9.1
-%global cuda_build 575.57.08
+%global cuda_pascal 1
+%elif 0%{?fedora} >= 45
+BuildRequires: gcc15
+BuildRequires: gcc15-c++
+%global gcc_version 15
+%global cuda_version 13.0.2
+%global cuda_build 580.95.05
+%global cuda_pascal 0
 %endif
 %endif
 
@@ -172,9 +193,11 @@ Requires: libopusenc >= 0.2.1
 Requires: libva >= 2.14.0
 Requires: libwayland-client >= 1.20.0
 Requires: libX11 >= 1.7.3.1
+Requires: mokutil >= 0.7.2
 Requires: numactl-libs >= 2.0.14
 Requires: openssl >= 3.0.2
 Requires: pulseaudio-libs >= 10.0
+Requires: python3-pyside6
 Requires: vulkan-loader
 %endif
 
@@ -306,7 +329,12 @@ function install_cuda() {
 
 if [ -n "%{cuda_version}" ] && [[ " ${cuda_supported_architectures[@]} " =~ " ${architecture} " ]]; then
   install_cuda
-  cmake_args+=("-DSUNSHINE_ENABLE_CUDA=ON" "-DSUNSHINE_REQUIRE_CUDA_PASCAL=ON")
+  cmake_args+=("-DSUNSHINE_ENABLE_CUDA=ON")
+  if [ "%{?cuda_pascal}" = "0" ]; then
+    cmake_args+=("-DSUNSHINE_REQUIRE_CUDA_PASCAL=OFF")
+  else
+    cmake_args+=("-DSUNSHINE_REQUIRE_CUDA_PASCAL=ON")
+  fi
   cmake_args+=("-DCMAKE_CUDA_COMPILER:PATH=%{cuda_dir}/bin/nvcc")
   cmake_args+=("-DCMAKE_CUDA_HOST_COMPILER=gcc-%{gcc_version}")
 else
@@ -8330,6 +8358,7 @@ fi
 # Executables
 %attr(0755,root,root) %{_prefix}/libexec/vibeshine/vibepollo-display-power
 %{_bindir}/vibepollo
+%{_bindir}/vibepollo-[0-9]*
 %{_bindir}/vibepollo-mangohud
 %{_bindir}/vibepollo-tray
 %{_sysconfdir}/xdg/autostart/vibepollo-tray.desktop
@@ -8353,6 +8382,9 @@ fi
 %attr(0755,root,root) %{_prefix}/libexec/vibeshine/vibepollo-kwin-session-environment
 %attr(0750,root,vibepollo) %caps(cap_sys_admin,cap_sys_nice+p) %{_prefix}/libexec/vibeshine/vibepollo-host
 %attr(4755,root,root) %{_libdir}/libvibeshine-kwin-gpu.so
+%ifarch x86_64
+%{_libdir}/vibeshine/truehdr
+%endif
 
 # Dedicated access group for the privileged virtual-display control socket
 %{_prefix}/lib/sysusers.d/vibeshine-vkms.conf
