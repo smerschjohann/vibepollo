@@ -42,7 +42,7 @@ if(NOT GLAD_SKIP_PIP_INSTALL)
     # over venv/toolchain Pythons (e.g. GitHub Actions setup-python injects its own
     # python3 first on PATH; Homebrew puts python@3.x in /home/linuxbrew/... on PATH).
     if(UNIX AND NOT APPLE)
-        foreach(py_candidate python3.14 python3.13 python3.12 python3.11 python3.10 python3.9 python3.8 python3)
+        foreach(py_candidate python3 python3.16 python3.15 python3.14 python3.13 python3.12 python3.11 python3.10 python3.9 python3.8)
             find_program(_system_python3 "${py_candidate}" PATHS /usr/bin /usr/local/bin NO_DEFAULT_PATH)
             if(_system_python3)
                 # Verify this interpreter is >= 3.8
