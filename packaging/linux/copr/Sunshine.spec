@@ -55,6 +55,7 @@ BuildRequires: libXinerama-devel
 BuildRequires: libXrandr-devel
 BuildRequires: libXtst-devel
 BuildRequires: openssl-devel
+BuildRequires: patch
 BuildRequires: pipewire-devel
 BuildRequires: rpm-build
 BuildRequires: systemd-rpm-macros
@@ -4868,6 +4869,15 @@ if [ ! -x "$(command -v rpm-ostree)" ]; then
     echo "Udev rules reloaded successfully."
   else
     echo "error: udevadm not found or not executable."
+  fi
+
+  if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
+    firewall-cmd --reload >/dev/null 2>&1 || true
+    if [ "$1" -eq 1 ]; then
+      firewall-cmd --permanent --add-service=vibepollo >/dev/null 2>&1 && \
+        firewall-cmd --reload >/dev/null 2>&1 || \
+        echo "warning: could not add vibepollo service to firewalld." >&2
+    fi
   fi
 
   vibepollo_restore_kwin_capability() {
