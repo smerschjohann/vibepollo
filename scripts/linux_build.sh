@@ -465,6 +465,7 @@ function add_fedora_deps() {
     "wayland-devel"
     "wayland-protocols-devel"
     "glslc"
+    "libxml2.so.2()(64bit)"  # necessary for cuda installer on Fedora 45+
     "wget"  # necessary for cuda install with `run` file
     "which"  # necessary for cuda install with `run` file
   )

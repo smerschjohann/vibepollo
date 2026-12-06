@@ -136,6 +136,7 @@ BuildRequires: gcc14-c++
 %elif 0%{?fedora} >= 45
 BuildRequires: gcc15
 BuildRequires: gcc15-c++
+BuildRequires: libxml2.so.2()(64bit)
 %global gcc_version 15
 %global cuda_version 13.0.2
 %global cuda_build 580.95.05
