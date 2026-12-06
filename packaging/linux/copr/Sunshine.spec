@@ -4766,8 +4766,17 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   timeout --signal=KILL 15 systemctl disable vibepollo.service vibepollo-prelogin.service vibepollo-machine-prepare.service 2>/dev/null || true
 fi
 
+vibepollo_public_executable=$(readlink -f "%{_bindir}/vibepollo" 2>/dev/null || true)
+case "$vibepollo_public_executable" in
+  %{_bindir}/vibepollo | %{_bindir}/vibepollo-[0-9]*) ;;
+  *)
+    echo "error: native executable is missing or unsafe: %{_bindir}/vibepollo" >&2
+    exit 1
+    ;;
+esac
+
 for vibepollo_executable in \
-  %{_bindir}/vibepollo \
+  "$vibepollo_public_executable" \
   %{_prefix}/libexec/vibeshine/vibepollo-session-exec; do
   if [ ! -f "$vibepollo_executable" ] || [ -L "$vibepollo_executable" ]; then
     echo "error: native executable is missing or unsafe: $vibepollo_executable" >&2
@@ -4841,7 +4850,7 @@ if [ ! -x "$(command -v rpm-ostree)" ]; then
     exit 1
   fi
   for vibepollo_executable in \
-    %{_bindir}/vibepollo \
+    "$vibepollo_public_executable" \
     %{_prefix}/libexec/vibeshine/vibepollo-session-exec; do
     if [ -n "$(getcap "$vibepollo_executable" 2>/dev/null)" ]; then
       echo "error: a public Vibepollo entrypoint gained file capabilities: $vibepollo_executable" >&2
