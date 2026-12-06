@@ -13,6 +13,14 @@
 
 %undefine _hardened_build
 
+# Prebuilt NVIDIA TrueHDR runtime wheels ship an upstream CUDA rpath with a
+# trailing empty entry that triggers Fedora's check-rpaths brp check, and
+# internal SONAME/filename mismatches (e.g. libcudart-256e6409.so.12.9.79)
+# plus optional libcuda.so.1 linkage that is dlopen'd only on NVIDIA hosts.
+%global __brp_check_rpaths %{nil}
+%global __provides_exclude_from ^%{_libdir}/vibeshine/truehdr/.*$
+%global __requires_exclude_from ^%{_libdir}/vibeshine/truehdr/.*$
+
 # Define _metainfodir for OpenSUSE if not already defined
 %if 0%{?suse_version}
 %if !0%{?_metainfodir:1}
@@ -47,6 +55,7 @@ BuildRequires: libXinerama-devel
 BuildRequires: libXrandr-devel
 BuildRequires: libXtst-devel
 BuildRequires: openssl-devel
+BuildRequires: patch
 BuildRequires: pipewire-devel
 BuildRequires: rpm-build
 BuildRequires: systemd-rpm-macros
@@ -55,13 +64,19 @@ BuildRequires: which
 
 %if 0%{?fedora}
 # Fedora-specific BuildRequires
+BuildRequires: /usr/bin/npm
 BuildRequires: appstream
 # BuildRequires: boost-devel >= 1.86.0
+BuildRequires: glib2-devel
 BuildRequires: glslc
+BuildRequires: kwin-devel
 BuildRequires: libappstream-glib
 BuildRequires: vulkan-loader-devel
 BuildRequires: libayatana-appindicator3-devel
 BuildRequires: libgudev
+BuildRequires: libjpeg-turbo-devel
+BuildRequires: libpng-devel
+BuildRequires: libwebp-devel
 BuildRequires: mesa-libGL-devel
 BuildRequires: mesa-libgbm-devel
 BuildRequires: miniupnpc-devel
@@ -70,7 +85,11 @@ BuildRequires: opus-devel
 BuildRequires: pulseaudio-libs-devel
 BuildRequires: python3-jinja2
 BuildRequires: python3-setuptools
+BuildRequires: qt6-qtbase-devel
+BuildRequires: sqlite-devel
 BuildRequires: systemd-udev
+BuildRequires: wayland-devel
+BuildRequires: wayland-protocols-devel
 %{?sysusers_requires_compat}
 %endif
 
@@ -106,18 +125,22 @@ BuildRequires: gcc13-c++
 %global gcc_version 13
 %global cuda_version 12.9.1
 %global cuda_build 575.57.08
-%elif 0%{?fedora} >= 42 && 0%{?fedora} <= 43
+%global cuda_pascal 1
+%elif 0%{?fedora} >= 42 && 0%{?fedora} <= 44
 BuildRequires: gcc14
 BuildRequires: gcc14-c++
 %global gcc_version 14
 %global cuda_version 12.9.1
 %global cuda_build 575.57.08
-%elif 0%{?fedora} >= 44
-BuildRequires: gcc14
-BuildRequires: gcc14-c++
-%global gcc_version 14
-%global cuda_version 12.9.1
-%global cuda_build 575.57.08
+%global cuda_pascal 1
+%elif 0%{?fedora} >= 45
+BuildRequires: gcc15
+BuildRequires: gcc15-c++
+BuildRequires: libxml2.so.2()(64bit)
+%global gcc_version 15
+%global cuda_version 13.0.2
+%global cuda_build 580.95.05
+%global cuda_pascal 0
 %endif
 %endif
 
@@ -172,9 +195,11 @@ Requires: libopusenc >= 0.2.1
 Requires: libva >= 2.14.0
 Requires: libwayland-client >= 1.20.0
 Requires: libX11 >= 1.7.3.1
+Requires: mokutil >= 0.7.2
 Requires: numactl-libs >= 2.0.14
 Requires: openssl >= 3.0.2
 Requires: pulseaudio-libs >= 10.0
+Requires: python3-pyside6
 Requires: vulkan-loader
 %endif
 
@@ -306,7 +331,12 @@ function install_cuda() {
 
 if [ -n "%{cuda_version}" ] && [[ " ${cuda_supported_architectures[@]} " =~ " ${architecture} " ]]; then
   install_cuda
-  cmake_args+=("-DSUNSHINE_ENABLE_CUDA=ON" "-DSUNSHINE_REQUIRE_CUDA_PASCAL=ON")
+  cmake_args+=("-DSUNSHINE_ENABLE_CUDA=ON")
+  if [ "%{?cuda_pascal}" = "0" ]; then
+    cmake_args+=("-DSUNSHINE_REQUIRE_CUDA_PASCAL=OFF")
+  else
+    cmake_args+=("-DSUNSHINE_REQUIRE_CUDA_PASCAL=ON")
+  fi
   cmake_args+=("-DCMAKE_CUDA_COMPILER:PATH=%{cuda_dir}/bin/nvcc")
   cmake_args+=("-DCMAKE_CUDA_HOST_COMPILER=gcc-%{gcc_version}")
 else
@@ -445,8 +475,10 @@ vibepollo_unit_is_masked() {
 vibepollo_restore_template_is_masked() {
   vibepollo_restore_mask=$(timeout --signal=KILL 5 systemctl is-enabled \
     'vibepollo-session-restore@.service' 2>/dev/null || true)
+  # systemd 261+ rejects a bare template name in `systemctl show` ("neither a
+  # valid invocation ID nor unit name"), so probe an instance of the template.
   vibepollo_restore_load=$(timeout --signal=KILL 5 systemctl show \
-    'vibepollo-session-restore@.service' --property=LoadState 2>/dev/null) || return 1
+    'vibepollo-session-restore@mask-probe.service' --property=LoadState 2>/dev/null) || return 1
   case "$vibepollo_restore_mask" in
     masked | masked-runtime) [ "$vibepollo_restore_load" = 'LoadState=masked' ] ;;
     *) return 1 ;;
@@ -3275,8 +3307,10 @@ vibepollo_package_open_owned_host_for_stop() {
 vibepollo_restore_template_is_masked() {
   vibepollo_restore_mask=$(timeout --signal=KILL 5 systemctl is-enabled \
     'vibepollo-session-restore@.service' 2>/dev/null || true)
+  # systemd 261+ rejects a bare template name in `systemctl show` ("neither a
+  # valid invocation ID nor unit name"), so probe an instance of the template.
   vibepollo_restore_load=$(timeout --signal=KILL 5 systemctl show \
-    'vibepollo-session-restore@.service' --property=LoadState 2>/dev/null) || return 1
+    'vibepollo-session-restore@mask-probe.service' --property=LoadState 2>/dev/null) || return 1
   case "$vibepollo_restore_mask" in
     masked | masked-runtime) [ "$vibepollo_restore_load" = 'LoadState=masked' ] ;;
     *) return 1 ;;
@@ -4734,8 +4768,17 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   timeout --signal=KILL 15 systemctl disable vibepollo.service vibepollo-prelogin.service vibepollo-machine-prepare.service 2>/dev/null || true
 fi
 
+vibepollo_public_executable=$(readlink -f "%{_bindir}/vibepollo" 2>/dev/null || true)
+case "$vibepollo_public_executable" in
+  %{_bindir}/vibepollo | %{_bindir}/vibepollo-[0-9]*) ;;
+  *)
+    echo "error: native executable is missing or unsafe: %{_bindir}/vibepollo" >&2
+    exit 1
+    ;;
+esac
+
 for vibepollo_executable in \
-  %{_bindir}/vibepollo \
+  "$vibepollo_public_executable" \
   %{_prefix}/libexec/vibeshine/vibepollo-session-exec; do
   if [ ! -f "$vibepollo_executable" ] || [ -L "$vibepollo_executable" ]; then
     echo "error: native executable is missing or unsafe: $vibepollo_executable" >&2
@@ -4750,9 +4793,10 @@ for vibepollo_executable in \
   fi
 done
 
-# Load uhid (DS5 emulation)
-echo "Loading uhid kernel module for DS5 emulation."
-modprobe uhid
+# Load uhid (DS5 emulation) and uinput (virtual keyboard/mouse)
+echo "Loading uhid and uinput kernel modules."
+modprobe uhid || true
+modprobe uinput || true
 
 # Check if we're in an rpm-ostree environment
 if [ ! -x "$(command -v rpm-ostree)" ]; then
@@ -4809,7 +4853,7 @@ if [ ! -x "$(command -v rpm-ostree)" ]; then
     exit 1
   fi
   for vibepollo_executable in \
-    %{_bindir}/vibepollo \
+    "$vibepollo_public_executable" \
     %{_prefix}/libexec/vibeshine/vibepollo-session-exec; do
     if [ -n "$(getcap "$vibepollo_executable" 2>/dev/null)" ]; then
       echo "error: a public Vibepollo entrypoint gained file capabilities: $vibepollo_executable" >&2
@@ -4824,9 +4868,27 @@ if [ ! -x "$(command -v rpm-ostree)" ]; then
     $path_to_udevadm control --reload-rules
     $path_to_udevadm trigger --property-match=DEVNAME=/dev/uinput
     $path_to_udevadm trigger --property-match=DEVNAME=/dev/uhid
+    $path_to_udevadm settle 2>/dev/null || true
     echo "Udev rules reloaded successfully."
   else
     echo "error: udevadm not found or not executable."
+  fi
+
+  # If uaccess already attached a POSIX ACL to a static boot node (group::---),
+  # udev MODE="0660" only updates the ACL mask; ensure group rw explicitly.
+  if command -v setfacl >/dev/null 2>&1; then
+    for vibepollo_input_dev in /dev/uinput /dev/uhid; do
+      [ -c "$vibepollo_input_dev" ] && setfacl -m g::rw "$vibepollo_input_dev" 2>/dev/null || true
+    done
+  fi
+
+  if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
+    firewall-cmd --reload >/dev/null 2>&1 || true
+    if [ "$1" -eq 1 ]; then
+      firewall-cmd --permanent --add-service=vibepollo >/dev/null 2>&1 && \
+        firewall-cmd --reload >/dev/null 2>&1 || \
+        echo "warning: could not add vibepollo service to firewalld." >&2
+    fi
   fi
 
   vibepollo_restore_kwin_capability() {
@@ -5949,7 +6011,16 @@ $vibepollo_unit
   done <"$vibepollo_broker_list"
 )
 
-vibepollo_restore_template_is_masked() { vibepollo_preun_unit_is_masked 'vibepollo-session-restore@.service'; }
+vibepollo_restore_template_is_masked() {
+  vibepollo_enabled=$(timeout --signal=KILL 5 systemctl is-enabled \
+    'vibepollo-session-restore@.service' 2>/dev/null || true)
+  vibepollo_load=$(timeout --signal=KILL 5 systemctl show \
+    'vibepollo-session-restore@mask-probe.service' --property=LoadState 2>/dev/null) || return 1
+  case "$vibepollo_enabled" in
+    masked | masked-runtime) [ "$vibepollo_load" = 'LoadState=masked' ] ;;
+    *) return 1 ;;
+  esac
+}
 vibepollo_control_socket_is_masked() { vibepollo_preun_unit_is_masked vibeshine-vkms-control.socket; }
 vibepollo_broker_socket_is_masked() { vibepollo_preun_unit_is_masked vibepollo-session-exec.socket; }
 vibepollo_host_unit_is_masked() { vibepollo_preun_unit_is_masked vibepollo.service; }
@@ -7456,7 +7527,16 @@ vibepollo_unit_is_masked() {
   esac
 }
 
-vibepollo_restore_template_is_masked() { vibepollo_unit_is_masked 'vibepollo-session-restore@.service'; }
+vibepollo_restore_template_is_masked() {
+  vibepollo_enabled=$(timeout --signal=KILL 5 systemctl is-enabled \
+    'vibepollo-session-restore@.service' 2>/dev/null || true)
+  vibepollo_load=$(timeout --signal=KILL 5 systemctl show \
+    'vibepollo-session-restore@mask-probe.service' --property=LoadState 2>/dev/null) || return 1
+  case "$vibepollo_enabled" in
+    masked | masked-runtime) [ "$vibepollo_load" = 'LoadState=masked' ] ;;
+    *) return 1 ;;
+  esac
+}
 vibepollo_control_socket_is_masked() { vibepollo_unit_is_masked vibeshine-vkms-control.socket; }
 vibepollo_broker_socket_is_masked() { vibepollo_unit_is_masked vibepollo-session-exec.socket; }
 vibepollo_host_unit_is_masked() { vibepollo_unit_is_masked vibepollo.service; }
@@ -8330,6 +8410,7 @@ fi
 # Executables
 %attr(0755,root,root) %{_prefix}/libexec/vibeshine/vibepollo-display-power
 %{_bindir}/vibepollo
+%{_bindir}/vibepollo-[0-9]*
 %{_bindir}/vibepollo-mangohud
 %{_bindir}/vibepollo-tray
 %{_sysconfdir}/xdg/autostart/vibepollo-tray.desktop
@@ -8353,6 +8434,9 @@ fi
 %attr(0755,root,root) %{_prefix}/libexec/vibeshine/vibepollo-kwin-session-environment
 %attr(0750,root,vibepollo) %caps(cap_sys_admin,cap_sys_nice+p) %{_prefix}/libexec/vibeshine/vibepollo-host
 %attr(4755,root,root) %{_libdir}/libvibeshine-kwin-gpu.so
+%ifarch x86_64
+%{_libdir}/vibeshine/truehdr
+%endif
 
 # Dedicated access group for the privileged virtual-display control socket
 %{_prefix}/lib/sysusers.d/vibeshine-vkms.conf

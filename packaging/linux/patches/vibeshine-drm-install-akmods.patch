@@ -1,0 +1,104 @@
+--- a/vibeshine-drm-install.in
++++ b/vibeshine-drm-install.in
+@@ -66,7 +66,64 @@
+   fi
+ }
+ 
++is_trusted_akmods_pair() {
++  local key_path=${1:-$MOK_SIGNING_KEY}
++  local cert_path=${2:-$MOK_CERTIFICATE}
++  local resolved_key resolved_cert owner
++
++  case "$key_path" in
++    /etc/pki/akmods/private/*.priv) ;;
++    *) return 1 ;;
++  esac
++  case "$cert_path" in
++    /etc/pki/akmods/certs/*.der) ;;
++    *) return 1 ;;
++  esac
++  case "$key_path:$cert_path" in
++    */../* | */..) return 1 ;;
++  esac
++  owner=$(stat -c '%u' -- "$key_path" 2>/dev/null) || return 1
++  [[ "$owner" == 0 ]] || return 1
++  owner=$(stat -c '%u' -- "$cert_path" 2>/dev/null) || return 1
++  [[ "$owner" == 0 ]] || return 1
++  resolved_key=$(readlink -f -- "$key_path" 2>/dev/null) || return 1
++  resolved_cert=$(readlink -f -- "$cert_path" 2>/dev/null) || return 1
++  [[ "$resolved_key" == /etc/pki/akmods/private/*.priv &&
++     "$resolved_cert" == /etc/pki/akmods/certs/*.der ]] || return 1
++  [[ -f "$resolved_key" && ! -L "$resolved_key" &&
++     -f "$resolved_cert" && ! -L "$resolved_cert" ]] || return 1
++  owner=$(stat -Lc '%u' -- "$resolved_key" 2>/dev/null) || return 1
++  [[ "$owner" == 0 ]] || return 1
++  owner=$(stat -Lc '%u' -- "$resolved_cert" 2>/dev/null) || return 1
++  [[ "$owner" == 0 ]] || return 1
++  return 0
++}
++
++select_configured_dkms_signing_paths() {
++  local kernel_release signing_output
++  local -a signing_configuration
++
++  kernel_release=$(current_kernel_release 2>/dev/null || true)
++  signing_output=$(effective_dkms_signing_configuration "$kernel_release" 2>/dev/null) || return 0
++  mapfile -t signing_configuration <<<"$signing_output"
++  if ((${#signing_configuration[@]} >= 2)) &&
++     is_trusted_akmods_pair "${signing_configuration[0]}" "${signing_configuration[1]}"; then
++    MOK_SIGNING_KEY=${signing_configuration[0]}
++    MOK_CERTIFICATE=${signing_configuration[1]}
++  fi
++}
++
++certificate_is_regular_file() {
++  if is_trusted_akmods_pair; then
++    return 0
++  fi
++  [[ -f "$MOK_CERTIFICATE" && ! -L "$MOK_CERTIFICATE" ]]
++}
++
+ validate_signing_paths() {
++  if is_trusted_akmods_pair; then
++    return 0
++  fi
+   case "$MOK_SIGNING_KEY" in
+     /*/mok.key) ;;
+     *)
+@@ -91,6 +148,10 @@
+   local signing_dir
+ 
+   validate_signing_paths || return 1
++  if is_trusted_akmods_pair; then
++    validate_signing_key_pair || return 1
++    return 0
++  fi
+   signing_dir=${MOK_SIGNING_KEY%/*}
+   if [[ "$signing_dir" != "${MOK_CERTIFICATE%/*}" || -L "$signing_dir" ]]; then
+     error "MOK signing files must share a safe directory"
+@@ -502,7 +563,7 @@
+ signing_status() {
+   local boot_state
+ 
+-  if [[ ! -f "$MOK_CERTIFICATE" || -L "$MOK_CERTIFICATE" ]]; then
++  if ! certificate_is_regular_file; then
+     log "the DKMS module-signing key has not been generated"
+     return 3
+   fi
+@@ -671,7 +732,7 @@
+ module_install_identity() {
+   local certificate_hash
+ 
+-  [[ -f "$MOK_CERTIFICATE" && ! -L "$MOK_CERTIFICATE" ]] || return 1
++  certificate_is_regular_file || return 1
+   require_command sha256sum || return 1
+   certificate_hash=$(sha256sum -- "$MOK_CERTIFICATE") || return 1
+   certificate_hash=${certificate_hash%% *}
+@@ -1298,6 +1359,7 @@
+     /var/lib/dkms/mok.key \
+     /var/lib/dkms/mok.pub
+   KERNEL_RELEASE_OVERRIDE=""
++  select_configured_dkms_signing_paths
+ 
+   case "$action" in
+     install)

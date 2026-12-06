@@ -19,6 +19,7 @@ cuda_patches=0
 cuda_system_package=0
 cuda_system_package_name=""
 force_cuda_runfile=1
+require_cuda_pascal=1
 num_processors=${BUILD_JOBS:-$(nproc)}
 publisher_name="Third Party Publisher"
 publisher_website=""
@@ -129,9 +130,17 @@ function apply_cuda_patches() {
 # Reject stale cached toolkits before patching headers or configuring a release.
 function validate_cuda_toolkit() {
   local nvcc_path=$1
-  if ! "$nvcc_path" --version | grep -Fq 'release 12.9,'; then
-    echo "Release builds require CUDA 12.9; incompatible toolkit at $nvcc_path" >&2
-    return 1
+  if [[ "${require_cuda_pascal:-1}" == 1 ]]; then
+    if ! "$nvcc_path" --version | grep -Fq 'release 12.9,'; then
+      echo "Release builds require CUDA 12.9; incompatible toolkit at $nvcc_path" >&2
+      return 1
+    fi
+  else
+    local expected_release="${cuda_version%.*}"
+    if ! "$nvcc_path" --version | grep -Fq "release ${expected_release},"; then
+      echo "Expected CUDA ${expected_release}; incompatible toolkit at $nvcc_path" >&2
+      return 1
+    fi
   fi
 }
 
@@ -217,6 +226,7 @@ while getopts ":hs-:" opt; do
         cuda-runfile)
           cuda_system_package=0
           force_cuda_runfile=1
+require_cuda_pascal=1
           ;;
         cuda-system-package=*)
           cuda_system_package_name="${OPTARG#*=}"
@@ -408,6 +418,7 @@ function add_ubuntu_deps() {
 
 function add_fedora_deps() {
   dependencies+=(
+    "/usr/bin/npm"
     "appstream"
     "cmake"
     "desktop-file-utils"
@@ -415,14 +426,19 @@ function add_fedora_deps() {
     "gcc${gcc_version}"
     "gcc${gcc_version}-c++"
     "git"
+    "glib2-devel"
     "graphviz"
+    "kwin-devel"
     "libappindicator-gtk3-devel"
     "libappstream-glib"
     "libcap-devel"
     "libcurl-devel"
     "libdrm-devel"
     "libevdev-devel"
+    "libjpeg-turbo-devel"
     "libnotify-devel"
+    "libpng-devel"
+    "libwebp-devel"
     "libX11-devel"  # X11
     "libxcb-devel"  # X11
     "libXcursor-devel"  # X11
@@ -442,9 +458,14 @@ function add_fedora_deps() {
     "pulseaudio-libs-devel"
     "python3-jinja2"  # glad OpenGL/EGL loader generator
     "python3-setuptools"  # glad OpenGL/EGL loader generated, v2.0.0
+    "qt6-qtbase-devel"
     "rpm-build"  # if you want to build an RPM binary package
+    "sqlite-devel"
     "vulkan-loader-devel"
+    "wayland-devel"
+    "wayland-protocols-devel"
     "glslc"
+    "libxml2.so.2()(64bit)"  # necessary for cuda installer on Fedora 45+
     "wget"  # necessary for cuda install with `run` file
     "which"  # necessary for cuda install with `run` file
   )
@@ -690,7 +711,11 @@ function run_step_cmake() {
 
   # Handle CUDA
   if [[ "$skip_cuda" == 0 ]]; then
-    cmake_args+=("-DSUNSHINE_ENABLE_CUDA=ON" "-DSUNSHINE_REQUIRE_CUDA_PASCAL=ON")
+    if [[ "${require_cuda_pascal:-1}" == 1 ]]; then
+      cmake_args+=("-DSUNSHINE_ENABLE_CUDA=ON" "-DSUNSHINE_REQUIRE_CUDA_PASCAL=ON")
+    else
+      cmake_args+=("-DSUNSHINE_ENABLE_CUDA=ON" "-DSUNSHINE_REQUIRE_CUDA_PASCAL=OFF")
+    fi
     if [[ -n "$nvcc_path" ]]; then
       cmake_args+=("-DCMAKE_CUDA_COMPILER:PATH=$nvcc_path")
       cmake_args+=("-DCMAKE_CUDA_HOST_COMPILER=gcc-${gcc_version}")
@@ -833,7 +858,11 @@ elif grep -q '^ID=fedora$' /etc/os-release && grep -q '^VERSION_ID=45$' /etc/os-
   version="45"
   package_update_command="${sudo_cmd} dnf update -y"
   package_install_command="${sudo_cmd} dnf install -y"
-  gcc_version="14"
+  cuda_version="13.0.2"
+  cuda_build="580.95.05"
+  cuda_patches=1
+  require_cuda_pascal=0
+  gcc_version="15"
 elif grep -q "Ubuntu 22.04" /etc/os-release; then
   distro="ubuntu"
   version="22.04"
