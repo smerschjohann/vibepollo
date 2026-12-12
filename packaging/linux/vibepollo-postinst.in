@@ -3,6 +3,22 @@
 # Security checks parse stat's file-type names during package setup.
 export LC_ALL=C
 
+vibepollo_is_ostree_deployment() {
+  [ -e /run/ostree-booted ] || [ -e /ostree ] || [ -L /ostree ] || \
+    [ -d /sysroot/ostree ] || [ -d /usr/lib/ostree-boot ] || \
+    { [ ! -d /run/systemd/system ] && command -v rpm-ostree >/dev/null 2>&1; }
+}
+
+if vibepollo_is_ostree_deployment; then
+  echo "rpm-ostree/OSTree environment detected; skipping live post-install steps."
+  echo "Reboot into the new deployment, then run once:"
+  echo "  sudo vibepollo migrate   # or: sudo vibepollo configure USER"
+  echo "  sudo systemctl enable --now vibepollo-session-controller.service"
+  echo "If firewalld is enabled, also allow Vibepollo:"
+  echo "  sudo firewall-cmd --permanent --add-service=vibepollo && sudo firewall-cmd --reload"
+  exit 0
+fi
+
 if command -v systemd-sysusers >/dev/null 2>&1; then
   systemd-sysusers "@VIBESHINE_SYSUSERS_INSTALL_DIR@/vibeshine-vkms.conf" || \
     echo "warning: could not create the dedicated vibeshine-vkms control group."
