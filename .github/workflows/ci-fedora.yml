@@ -1,0 +1,152 @@
+---
+name: CI-Fedora
+permissions: {}
+
+on:
+  workflow_call:
+    inputs:
+      release_commit:
+        required: false
+        type: string
+        default: ''
+      release_version:
+        required: false
+        type: string
+        default: '0.0.1'
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: RPM version to build
+        required: false
+        type: string
+        default: '0.0.1'
+
+jobs:
+  build_fedora_rpm:
+    name: Fedora 45 (x86_64 RPM)
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    env:
+      CUDA_CACHE_DIR: ${{ github.workspace }}/.fedora-cuda-cache
+      RPM_VERSION_INPUT: ${{ inputs.release_version }}
+      TARGET_REF: ${{ inputs.release_commit || github.sha }}
+    steps:
+      - name: More space
+        uses: LizardByte/actions/actions/more_space@4125866b7b655a6fe038b0e22a43a4c5d259af79  # v2026.417.35446
+        with:
+          analyze-space-savings: true
+          clean-all: true
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          ref: ${{ env.TARGET_REF }}
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Resolve RPM version
+        id: version
+        run: |
+          ver="${RPM_VERSION_INPUT}"
+          if [[ -z "${ver}" || "${ver}" == "0.0.1" ]]; then
+            tag="$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || true)"
+            if [[ -n "${tag}" ]]; then
+              ver="${tag#v}"
+            else
+              ver="0.0.1"
+            fi
+          fi
+          echo "rpm_version=${ver#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify CUDA release policy and build budget
+        run: |
+          python3 tests/unit/test_cuda_release_policy.py
+          python3 tests/unit/test_linux_build_budget.py
+
+      - name: Cache CUDA 13.0.2 installer
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CUDA_CACHE_DIR }}
+          key: fedora-cuda-13.0.2-580.95.05-x86_64
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: fedora-45-ccache-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            fedora-45-ccache-${{ github.ref_name }}-
+            fedora-45-ccache-
+
+      - name: Build Fedora 45 RPM in container
+        run: |
+          mkdir -p "${CUDA_CACHE_DIR}" "${PWD}/.ccache" "${PWD}/artifacts"
+          docker run --rm \
+            -v "${PWD}:/workspace" \
+            -e RPM_VERSION="${{ steps.version.outputs.rpm_version }}" \
+            -e BUILD_BRANCH="${GITHUB_REF_NAME:-feat/fedora-45-rpm}" \
+            -e BUILD_COMMIT="${TARGET_REF}" \
+            -e CCACHE_DIR="/workspace/.ccache" \
+            fedora:45 bash -ceu '
+              dnf -y install dnf-plugins-core rpm-build rpmdevtools ccache kernel-devel make gcc tar gzip wget patch
+              dnf -y builddep /workspace/packaging/linux/copr/Sunshine.spec
+
+              # Ensure versioned gcc-15 / g++-15 compilers also hit ccache.
+              mkdir -p /tmp/ccache-bin
+              ln -sf /usr/bin/ccache /tmp/ccache-bin/gcc-15
+              ln -sf /usr/bin/ccache /tmp/ccache-bin/g++-15
+              export PATH="/tmp/ccache-bin:/usr/lib64/ccache:${PATH}"
+
+              # Verify DKMS kernel modules compile against the current Fedora 45 kernel headers
+              kver="$(ls /usr/src/kernels | sort -V | tail -n 1)"
+              drm_tmp="$(mktemp -d)"
+              cp -a /workspace/third-party/libvirtualdisplay-linux/linux/vibeshine-drm/. "${drm_tmp}/"
+              printf "#define VIBESHINE_DRM_VERSION \"%s\"\n" "${RPM_VERSION#v}" > "${drm_tmp}/vibeshine_drm_version.h"
+              make -C "/usr/src/kernels/${kver}" M="${drm_tmp}" modules -j"$(nproc)"
+              test -s "${drm_tmp}/vibeshine_drm.ko"
+              rm -rf "${drm_tmp}"
+
+              ds5_tmp="$(mktemp -d)"
+              cp -a /workspace/third-party/libvirtualgamepad/linux/vibeshine-ds5/. "${ds5_tmp}/"
+              make -C "/usr/src/kernels/${kver}" M="${ds5_tmp}" modules -j"$(nproc)"
+              test -s "${ds5_tmp}/vibeshine_ds5.ko"
+              rm -rf "${ds5_tmp}"
+
+              # Prepare rpmbuild tree and reuse cached CUDA toolkit if available
+              topdir="/tmp/rpmbuild"
+              mkdir -p "${topdir}"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+              tar --exclude=.git --exclude=.ccache --exclude=.fedora-cuda-cache --exclude=artifacts \
+                -C /workspace -czf "${topdir}/SOURCES/tarball.tar.gz" .
+
+              sed -e "s/^%global build_version 0/%global build_version ${RPM_VERSION#v}/" \
+                  -e "s|^%global branch 0|%global branch ${BUILD_BRANCH}|" \
+                  -e "s/^%global commit 0/%global commit ${BUILD_COMMIT:0:12}/" \
+                  /workspace/packaging/linux/copr/Sunshine.spec > "${topdir}/SPECS/vibepollo.spec"
+
+              cuda_cache="/workspace/.fedora-cuda-cache/cuda-13.0.2"
+              if [[ ! -x "${cuda_cache}/bin/nvcc" ]]; then
+                runfile="/workspace/.fedora-cuda-cache/cuda_13.0.2_580.95.05_linux.run"
+                if [[ ! -f "${runfile}" ]]; then
+                  wget -q -O "${runfile}" "https://developer.download.nvidia.com/compute/cuda/13.0.2/local_installers/cuda_13.0.2_580.95.05_linux.run"
+                fi
+                sh "${runfile}" --no-drm --no-man-page --no-opengl-libs --override --silent --toolkit --toolkitpath="${cuda_cache}"
+                patch -p2 --forward --directory="${cuda_cache}" < /workspace/packaging/linux/patches/x86_64/cuda-13-math_functions.patch
+                rm -f "${runfile}"
+              fi
+
+              rpmbuild -bb \
+                --define "_topdir ${topdir}" \
+                --define "cuda_dir ${cuda_cache}" \
+                "${topdir}/SPECS/vibepollo.spec"
+
+              cp -v "${topdir}"/RPMS/x86_64/vibepollo-*.rpm /workspace/artifacts/
+              rpm -qip /workspace/artifacts/vibepollo-*.rpm
+            '
+
+      - name: Upload Fedora RPM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vibepollo-fedora-45-x86_64-rpm
+          path: artifacts/vibepollo-*.rpm
+          retention-days: 7
