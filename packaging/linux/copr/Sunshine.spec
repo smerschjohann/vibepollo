@@ -379,6 +379,11 @@ rmdir %{buildroot}%{_datadir}/libalpm/hooks %{buildroot}%{_datadir}/libalpm 2>/d
 
 %pre
 export LC_ALL=C
+vibepollo_is_ostree_deployment() {
+  [ -e /run/ostree-booted ] || [ -e /ostree ] || [ -L /ostree ] || \
+    [ -d /sysroot/ostree ] || [ -d /usr/lib/ostree-boot ] || \
+    { [ ! -d /run/systemd/system ] && command -v rpm-ostree >/dev/null 2>&1; }
+}
 vibepollo_controller=%{_prefix}/libexec/vibeshine/vibepollo-session-controller
 vibepollo_legacy_host=%{_prefix}/libexec/vibeshine/vibepollo-machine-host
 vibepollo_legacy_handoff=%{_prefix}/libexec/vibeshine/vibepollo-session-handoff
@@ -2432,6 +2437,10 @@ vibepollo_quiesce_machine_host() {
   [ ! -e /run/vibepollo/session.env ] && [ ! -L /run/vibepollo/session.env ] || return 1
 
 }
+if vibepollo_is_ostree_deployment; then
+  echo "rpm-ostree/OSTree environment detected; skipping live host quiesce."
+  exit 0
+fi
 if ! vibepollo_quiesce_or_abort; then
   echo "error: installed Vibepollo services did not quiesce; replacement is blocked and admission remains disabled." >&2
   exit 1
@@ -2440,6 +2449,20 @@ fi
 %post
 export LC_ALL=C
 # Note: this is copied from the postinst script
+vibepollo_is_ostree_deployment() {
+  [ -e /run/ostree-booted ] || [ -e /ostree ] || [ -L /ostree ] || \
+    [ -d /sysroot/ostree ] || [ -d /usr/lib/ostree-boot ] || \
+    { [ ! -d /run/systemd/system ] && command -v rpm-ostree >/dev/null 2>&1; }
+}
+if vibepollo_is_ostree_deployment; then
+  echo "rpm-ostree/OSTree environment detected; skipping live post-install steps."
+  echo "Reboot into the new deployment, then run once:"
+  echo "  sudo vibepollo migrate   # or: sudo vibepollo configure USER"
+  echo "  sudo systemctl enable --now vibepollo-session-controller.service"
+  echo "If firewalld is enabled, also allow Vibepollo:"
+  echo "  sudo firewall-cmd --permanent --add-service=vibepollo && sudo firewall-cmd --reload"
+  exit 0
+fi
 
 vibepollo_controller=%{_prefix}/libexec/vibeshine/vibepollo-session-controller
 vibepollo_session_record=/run/vibepollo/session.env
@@ -4798,8 +4821,8 @@ echo "Loading uhid and uinput kernel modules."
 modprobe uhid || true
 modprobe uinput || true
 
-# Check if we're in an rpm-ostree environment
-if [ ! -x "$(command -v rpm-ostree)" ]; then
+# Check if we're in an rpm-ostree/OSTree environment
+if ! vibepollo_is_ostree_deployment; then
   echo "Not in an rpm-ostree environment, proceeding with post install steps."
 
   systemd-sysusers %{_prefix}/lib/sysusers.d/vibeshine-vkms.conf || \
@@ -4976,6 +4999,12 @@ fi
 
 %preun
 export LC_ALL=C
+
+vibepollo_preun_is_ostree_deployment() {
+  [ -e /run/ostree-booted ] || [ -e /ostree ] || [ -L /ostree ] || \
+    [ -d /sysroot/ostree ] || [ -d /usr/lib/ostree-boot ] || \
+    { [ ! -d /run/systemd/system ] && command -v rpm-ostree >/dev/null 2>&1; }
+}
 
 vibepollo_controller="%{_prefix}/libexec/vibeshine/vibepollo-session-controller"
 vibepollo_machine_host="%{_prefix}/libexec/vibeshine/vibepollo-machine-host"
@@ -7018,6 +7047,10 @@ vibepollo_remove_or_abort() (
 
 
 if [ "$1" -eq 0 ]; then
+  if vibepollo_preun_is_ostree_deployment; then
+    echo "rpm-ostree/OSTree environment detected; skipping live host removal steps."
+    exit 0
+  fi
   vibepollo_remove_or_abort || {
     echo "error: refusing to uninstall while Vibepollo cgroups or session state remain." >&2
     exit 1
@@ -7032,6 +7065,11 @@ fi
 
 %postun
 export LC_ALL=C
+vibepollo_is_ostree_deployment() {
+  [ -e /run/ostree-booted ] || [ -e /ostree ] || [ -L /ostree ] || \
+    [ -d /sysroot/ostree ] || [ -d /usr/lib/ostree-boot ] || \
+    { [ ! -d /run/systemd/system ] && command -v rpm-ostree >/dev/null 2>&1; }
+}
 vibepollo_controller="%{_prefix}/libexec/vibeshine/vibepollo-session-controller"
 vibepollo_machine_host="%{_prefix}/libexec/vibeshine/vibepollo-machine-host"
 vibepollo_session_record=/run/vibepollo/session.env
@@ -8400,6 +8438,9 @@ vibepollo_finish_removal() (
 )
 
 if [ "$1" -eq 0 ]; then
+  if vibepollo_is_ostree_deployment; then
+    exit 0
+  fi
   vibepollo_finish_removal || {
     echo 'error: post-removal cleanup could not prove old host resources empty; transaction barriers are retained for retry.' >&2
     exit 1
