@@ -1207,3 +1207,23 @@ TEST(LinuxPrivateDisplayHandoff, ImmediateSameGreeterRebindPreservesIntentForNex
   EXPECT_FALSE(handoff_policy::refresh_greeter_generation(record.dump(), "957:greeter",
     {true, "boot-a", "greeter", 8}, orphan_desktop(), std::map<std::string, std::string> {{"DP-1", "changed-monitor"}}));
 }
+
+TEST(LinuxPrivateDisplaySnapshot, DisabledOutputWithNegativeOnePriorityIsValidAndCapturable) {
+  auto current = external_desktop();
+  current["outputs"][0]["priority"] = -1;
+  EXPECT_TRUE(snapshot_policy::valid(current));
+
+  std::optional<json> snapshot;
+  ASSERT_TRUE(snapshot_policy::capture(snapshot, current, {"Virtual-1"}, false, [](const json &) { return true; }));
+  ASSERT_TRUE(snapshot);
+  EXPECT_EQ((*snapshot)["outputs"][0]["priority"], -1);
+
+  for (const auto bad_priority : {-2, 65}) {
+    auto invalid = current;
+    invalid["outputs"][0]["priority"] = bad_priority;
+    EXPECT_FALSE(snapshot_policy::valid(invalid));
+  }
+  auto non_int = current;
+  non_int["outputs"][0]["priority"] = "1";
+  EXPECT_FALSE(snapshot_policy::valid(non_int));
+}
