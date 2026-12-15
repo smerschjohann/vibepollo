@@ -47,8 +47,12 @@ namespace platf::linux_private_display::snapshot_policy {
         if (rotation != 1 && rotation != 2 && rotation != 4 && rotation != 8 && rotation != 16 && rotation != 32 && rotation != 64 && rotation != 128) {
           return false;
         }
+        if (output.contains("priority") && !output["priority"].is_number_integer()) {
+          return false;
+        }
         const auto priority = output.value("priority", 0);
-        if (priority < 0 || priority > 64) {
+        // KScreen serializes disabled/unassigned outputs with priority -1.
+        if (priority < -1 || priority > 64) {
           return false;
         }
         const auto position = output.value("pos", Json::object());

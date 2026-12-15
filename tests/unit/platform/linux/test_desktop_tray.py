@@ -645,6 +645,19 @@ class TrayTests(unittest.TestCase):
                     service_release.set()
                     certificate_release.set()
 
+    def test_symlinked_home_layout_is_supported(self):
+        # /home -> /var/home on OSTree systems must not be treated as unsafe.
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            real = base / "real"
+            (real / ".config").mkdir(parents=True, mode=0o700)
+            (base / "home").symlink_to(real, target_is_directory=True)
+            store = tray.Settings(base / "home" / ".config" / "vibepollo-tray" / "47990")
+            store.save({"token": "private-token"})
+            self.assertEqual(store.load()["token"], "private-token")
+            self.assertEqual(store.directory,
+                             real / ".config" / "vibepollo-tray" / "47990")
+
     def test_unsafe_storage_rejects_links_permissions_and_special_files(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)

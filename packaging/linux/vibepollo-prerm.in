@@ -3,6 +3,12 @@
 # Security checks parse stat's file-type names during package removal.
 export LC_ALL=C
 
+vibepollo_is_ostree_deployment() {
+  [ -e /run/ostree-booted ] || [ -e /ostree ] || [ -L /ostree ] || \
+    [ -d /sysroot/ostree ] || [ -d /usr/lib/ostree-boot ] || \
+    { [ ! -d /run/systemd/system ] && command -v rpm-ostree >/dev/null 2>&1; }
+}
+
 vibepollo_controller="@VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR@/vibepollo-session-controller"
 vibepollo_machine_host="@VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR@/vibepollo-machine-host"
 vibepollo_session_record=/run/vibepollo/session.env
@@ -2038,6 +2044,10 @@ vibepollo_remove_or_abort() (
 # uninstall. Upgrades keep the currently usable module for the incoming package.
 case "${1:-}" in
   remove | purge | 0)
+    if vibepollo_is_ostree_deployment; then
+      echo "rpm-ostree/OSTree environment detected; skipping live host removal steps."
+      exit 0
+    fi
     if ! vibepollo_remove_or_abort; then
       echo "error: refusing to uninstall while Vibepollo cgroups or session state remain." >&2
       exit 1

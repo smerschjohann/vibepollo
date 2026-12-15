@@ -3,6 +3,12 @@
 # Security checks parse stat's file-type names during package replacement.
 export LC_ALL=C
 
+vibepollo_is_ostree_deployment() {
+  [ -e /run/ostree-booted ] || [ -e /ostree ] || [ -L /ostree ] || \
+    [ -d /sysroot/ostree ] || [ -d /usr/lib/ostree-boot ] || \
+    { [ ! -d /run/systemd/system ] && command -v rpm-ostree >/dev/null 2>&1; }
+}
+
 vibepollo_controller="@VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR@/vibepollo-session-controller"
 vibepollo_legacy_host="@VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR@/vibepollo-machine-host"
 vibepollo_legacy_handoff="@VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR@/vibepollo-session-handoff"
@@ -2225,6 +2231,10 @@ vibepollo_quiesce_machine_host() {
 # Upgrades must quiesce the installed architecture before the package manager
 # replaces its helpers or unit files. Any ambiguity leaves admission disabled
 # and aborts replacement; the same checks are safe to retry.
+if vibepollo_is_ostree_deployment; then
+  echo "rpm-ostree/OSTree environment detected; skipping live host quiesce."
+  exit 0
+fi
 if ! vibepollo_quiesce_or_abort; then
   echo "error: installed Vibepollo services did not quiesce; replacement is blocked and admission remains disabled." >&2
   exit 1
