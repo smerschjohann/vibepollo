@@ -202,7 +202,14 @@ class Settings:
     """Private, descriptor-relative storage; never chmod an existing path."""
 
     def __init__(self, directory):
-        self.directory = Path(directory).absolute()
+        path = Path(directory).absolute()
+        try:
+            # Distro layouts symlink /home -> /var/home (OSTree) or the XDG
+            # directories, so resolve the ancestors once. The final component
+            # stays unresolved and is still opened with O_NOFOLLOW.
+            self.directory = path.parent.resolve() / path.name
+        except OSError:
+            self.directory = path
         self.path = self.directory / "settings.json"
 
     def _open_directory(self, create=False):
