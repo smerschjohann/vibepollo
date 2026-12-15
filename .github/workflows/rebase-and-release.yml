@@ -1,0 +1,234 @@
+name: Sync, Rebuild & Release (Fedora 45)
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  push:
+    branches:
+      - masu
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: 'Force build even if no commits changed'
+        type: boolean
+        default: false
+      create_release:
+        description: 'Create GitHub release with RPM'
+        type: boolean
+        default: true
+
+env:
+  UPSTREAM_URL: 'https://github.com/Nonary/Vibepollo.git'
+  UPSTREAM_BRANCH: 'master'
+  TARGET_BRANCH: 'masu'
+  FEATURE_BRANCHES: >-
+    feat/fedora-45-rpm
+
+permissions:
+  contents: read
+
+concurrency:
+  group: masu-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-and-rebuild:
+    name: Sync & Rebuild
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    outputs:
+      needs_build: ${{ steps.rebuild.outputs.needs_build }}
+      release_tag: ${{ steps.rebuild.outputs.release_tag }}
+      rpm_version: ${{ steps.rebuild.outputs.rpm_version }}
+      target_branch: ${{ steps.rebuild.outputs.target_branch }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Check updates and rebuild
+        id: rebuild
+        run: |
+          FORCE="${{ inputs.force_build || 'false' }}"
+          echo "target_branch=$TARGET_BRANCH" >> "$GITHUB_OUTPUT"
+
+          git remote add upstream "$UPSTREAM_URL" 2>/dev/null || true
+          git fetch --tags upstream "$UPSTREAM_BRANCH"
+          git fetch origin
+
+          # 1. Start fresh from upstream/master
+          git checkout -B "$TARGET_BRANCH" "upstream/$UPSTREAM_BRANCH"
+
+          # 2. Squash each feature branch into a single commit on top of upstream
+          for branch in $FEATURE_BRANCHES; do
+            ref="origin/$branch"
+            msg=$(git log -1 --format=%B "$ref")
+            author=$(git log -1 --format='%an <%ae>' "$ref")
+            author_date=$(git log -1 --format=%aI "$ref")
+            echo "Squashing $ref into $TARGET_BRANCH..."
+            if ! git merge --squash "$ref"; then
+              echo "::error::Merge conflict applying $ref onto $TARGET_BRANCH"
+              exit 1
+            fi
+            # Keep workflow files owned by the pipeline branch
+            git checkout HEAD -- .github/workflows
+            if git diff --cached --quiet; then
+              echo "No changes from $branch"
+              continue
+            fi
+            git commit -q --author "$author" --date "$author_date" -m "$msg"
+          done
+
+          # 3. Retain only our pipeline workflow so GITHUB_TOKEN push never alters other workflows
+          git rm -r -q --ignore-unmatch -- .github/workflows
+          git checkout "origin/$TARGET_BRANCH" -- .github/workflows/rebase-and-release.yml
+          if ! git diff --cached --quiet; then
+            git commit -m "ci: sync and rebuild $TARGET_BRANCH with feature branches"
+          fi
+
+          if [ "$FORCE" != "true" ] && [ "${{ github.event_name }}" != "push" ] \
+            && git rev-parse -q --verify "origin/$TARGET_BRANCH" >/dev/null \
+            && git diff --quiet "origin/$TARGET_BRANCH" HEAD; then
+            echo "No changes on $TARGET_BRANCH, skipping build."
+            echo "needs_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git push origin "$TARGET_BRANCH" --force-with-lease
+
+          base_tag="$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' "upstream/$UPSTREAM_BRANCH" 2>/dev/null || echo '0.0.1')"
+          rpm_ver="${base_tag#v}"
+          tag="masu-${rpm_ver}-$(date +'%Y.%m.%d-%H%M')-$(git rev-parse --short HEAD)"
+          echo "needs_build=true" >> "$GITHUB_OUTPUT"
+          echo "rpm_version=${rpm_ver}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${tag}" >> "$GITHUB_OUTPUT"
+
+  build-fedora:
+    name: Build Fedora 45 RPM (x86_64)
+    needs: sync-and-rebuild
+    if: always() && needs.sync-and-rebuild.outputs.needs_build == 'true'
+    runs-on: ubuntu-latest
+    env:
+      CUDA_CACHE_DIR: ${{ github.workspace }}/.fedora-cuda-cache
+    steps:
+      - name: More space
+        uses: LizardByte/actions/actions/more_space@4125866b7b655a6fe038b0e22a43a4c5d259af79  # v2026.417.35446
+        with:
+          analyze-space-savings: true
+          clean-all: true
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          ref: ${{ needs.sync-and-rebuild.outputs.target_branch }}
+          submodules: recursive
+
+      - name: Cache CUDA 13.0.2 installer
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CUDA_CACHE_DIR }}
+          key: fedora-cuda-13.0.2-580.95.05-x86_64
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: fedora-45-masu-ccache-${{ github.sha }}
+          restore-keys: |
+            fedora-45-masu-ccache-
+
+      - name: Build RPM in Fedora 45 container
+        run: |
+          mkdir -p "${CUDA_CACHE_DIR}" "${PWD}/.ccache" "${PWD}/artifacts"
+          BUILD_COMMIT="$(git rev-parse --short HEAD)"
+          docker run --rm \
+            -v "${PWD}:/workspace" \
+            -e RPM_VERSION="${{ needs.sync-and-rebuild.outputs.rpm_version }}" \
+            -e BUILD_BRANCH="${{ needs.sync-and-rebuild.outputs.target_branch }}" \
+            -e BUILD_COMMIT="${BUILD_COMMIT}" \
+            -e CCACHE_DIR="/workspace/.ccache" \
+            fedora:45 bash -ceu '
+              dnf -y install dnf-plugins-core rpm-build rpmdevtools ccache kernel-devel make gcc tar gzip wget patch
+              dnf -y builddep /workspace/packaging/linux/copr/Sunshine.spec
+
+              mkdir -p /tmp/ccache-bin
+              ln -sf /usr/bin/ccache /tmp/ccache-bin/gcc-15
+              ln -sf /usr/bin/ccache /tmp/ccache-bin/g++-15
+              export PATH="/tmp/ccache-bin:/usr/lib64/ccache:${PATH}"
+
+              topdir="/tmp/rpmbuild"
+              mkdir -p "${topdir}"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+              tar --exclude=.git --exclude=.ccache --exclude=.fedora-cuda-cache --exclude=artifacts \
+                -C /workspace -czf "${topdir}/SOURCES/tarball.tar.gz" .
+
+              sed -e "s/^%global build_version 0/%global build_version ${RPM_VERSION}/" \
+                  -e "s|^%global branch 0|%global branch ${BUILD_BRANCH}|" \
+                  -e "s/^%global commit 0/%global commit ${BUILD_COMMIT:0:12}/" \
+                  /workspace/packaging/linux/copr/Sunshine.spec > "${topdir}/SPECS/vibepollo.spec"
+
+              cuda_cache="/workspace/.fedora-cuda-cache/cuda-13.0.2"
+              if [[ ! -x "${cuda_cache}/bin/nvcc" ]]; then
+                runfile="/workspace/.fedora-cuda-cache/cuda_13.0.2_580.95.05_linux.run"
+                if [[ ! -f "${runfile}" ]]; then
+                  wget -q -O "${runfile}" "https://developer.download.nvidia.com/compute/cuda/13.0.2/local_installers/cuda_13.0.2_580.95.05_linux.run"
+                fi
+                sh "${runfile}" --no-drm --no-man-page --no-opengl-libs --override --silent --toolkit --toolkitpath="${cuda_cache}"
+                patch -p2 --forward --directory="${cuda_cache}" < /workspace/packaging/linux/patches/x86_64/cuda-13-math_functions.patch
+                rm -f "${runfile}"
+              fi
+
+              rpmbuild -bb \
+                --define "_topdir ${topdir}" \
+                --define "cuda_dir ${cuda_cache}" \
+                "${topdir}/SPECS/vibepollo.spec"
+
+              cp -v "${topdir}"/RPMS/x86_64/vibepollo-*.rpm /workspace/artifacts/
+            '
+
+      - name: Upload RPM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vibepollo-fedora-45-x86_64-rpm
+          path: artifacts/vibepollo-*.rpm
+          retention-days: 7
+
+  release:
+    name: Publish Release
+    needs: [sync-and-rebuild, build-fedora]
+    permissions:
+      contents: write
+    if: always() && needs.sync-and-rebuild.outputs.needs_build == 'true' && (github.event_name != 'workflow_dispatch' || inputs.create_release)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts/
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          cd artifacts
+          sha256sum * > ../sha256sums.txt
+          cat ../sha256sums.txt
+
+      - name: Create GitHub Release
+        env:
+          TAG_NAME: ${{ needs.sync-and-rebuild.outputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG_NAME" \
+            --title "Vibepollo $TAG_NAME (Fedora 45)" \
+            --notes "Automated Fedora 45 x86_64 RPM build synced from \`${{ env.UPSTREAM_URL }}\` (\`${{ env.UPSTREAM_BRANCH }}\`) with \`${{ env.FEATURE_BRANCHES }}\`." \
+            artifacts/* sha256sums.txt
